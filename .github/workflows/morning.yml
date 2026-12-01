@@ -295,7 +295,20 @@ jobs:
           #   continue-on-error は「番組を止めない」ために要る。だが緑のまま
           #   埋もれると、**おたよりが一度も取れていないことに気づけない**（実際に起きた）。
           #   ::warning:: はGitHubのUIで run のページ最上部に出る。
+          # ★★遅れて届いたおたより（2026-12-02 nordw）。前の時間の締め切り(HH:04)のあと〜今回の受付前に
+          #   書かれた分も拾い、この回で読む。6時の回は**前の日の8時の回**の遅れた分（8:04〜9:00）を
+          #   「きのうのテーマ」として読む（nordw「最終時間帯は次の日に持ち越すとテーマが違う」
+          #   → こずえが、きのうのテーマへのおたよりだと断ってから読む形にした）。
+          DAY=${DATE:-$(TZ=Asia/Tokyo date +%F)}
+          if [ "$HOUR" = "6" ]; then
+            PREV=$(date -d "$DAY -1 day" +%F)
+            LATE_FROM="${PREV}T08:04:00"; LATE_UNTIL="${PREV}T09:00:00"
+          else
+            LATE_FROM="${DAY}T$(printf "%02d" $((HOUR - 1))):04:00"; LATE_UNTIL="${DAY}T${FROM}"
+          fi
+          echo "遅れて届いた分: $LATE_FROM 〜 $LATE_UNTIL"
           python v2/chat_collect.py --from-jst "$FROM" --until-jst "$UNTIL" \
+              --late-from-jst "$LATE_FROM" --late-until-jst "$LATE_UNTIL" \
               --out "$D/chat_live.json" \
             || { echo "::warning title=チャット取得に失敗::おたよりはフォールバック版になります"; exit 1; }
 

@@ -211,20 +211,42 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
         #   ⚠ プロンプトで「無ければ書くな」と頼む形にしない。**コードで止める。**
         #     生成させなければ、パスAが作ったフォールバック版（こずえが自分で答える回）が
         #     そのまま流れる＝番組は成立し、嘘は乗らない。
-        if not kept:
+        import listeners
+        real_chat = (outdir / "chat_live.json").exists()   # 無い時は試作用の作り物
+        # ★★遅れて届いたおたより（2026-12-02 nordw「締め切りに間に合わなかったお便り、次の時間帯でふれる」）。
+        #   chat_collect.py が「前の時間の締め切り後〜今回の受付前」の書き込みを late に入れてくる。
+        #   6時の回の late は前の日の8時の回の分＝**きのうのテーマ**。
+        late_raw = []
+        if real_chat:
+            try:
+                late_raw = json.loads((outdir / "chat_live.json").read_text(
+                    encoding="utf-8")).get("late") or []
+            except Exception as e:
+                log.warning("遅れて届いた分が読めない（無視して続行）: %s", e)
+        late, late_drop = v2.filter_chat(late_raw)
+        for d in late_drop:
+            log.warning("遅れて届いた分の除外[%s]: %s", d["_why"], d["text"][:40])
+        yesterday = hour == 6
+        late_theme = (v2.pick_theme(day - datetime.timedelta(days=1)) if yesterday
+                      else pack["theme_of_today"])
+        late = [{**m, "theme": late_theme} for m in late]
+        log.info("遅れて届いたおたより: %d件中 %d件を採用（%s）", len(late_raw), len(late),
+                 "きのうの8時の回の分" if yesterday else "前の時間の分")
+        if not kept and not late:
             log.warning("★おたよりが0通 → **パスBは何も作らない**"
                         "（フォールバック版おたよりがそのまま流れる）")
             return 0
         # ★おたより帳（2026-12-02）。前にも書いてくれた人には、前回分を添える
-        import listeners
-        real_chat = (outdir / "chat_live.json").exists()   # 無い時は試作用の作り物
-        prev = listeners.past_for(kept, day) if real_chat else {}
-        log.info("おたより帳: %d人中 %d人が前にも書いてくれた人", len(kept), len(prev))
-        mails = "\n".join(listeners.render(m, prev) for m in kept)
+        prev = listeners.past_for(kept + late, day) if real_chat else {}
+        log.info("おたより帳: %d人中 %d人が前にも書いてくれた人", len(kept) + len(late), len(prev))
+        mails = "\n".join(listeners.render(m, prev) for m in kept) or "（今回の受付には、まだ届いていない。曲の間に届いた体で話さない）"
         # ★song2は渡さない（2026-09-09）。曲2はおたよりより前に流れるので紹介しない。
         prompt = v2.PROMPT_B.format(
             character=character(), rules=v2.COMMON_RULES,
-            theme=pack["theme_of_today"], mails=mails)
+            theme=pack["theme_of_today"], mails=mails,
+            late=v2.render_late([listeners.render(m, prev) for m in late], late_theme, yesterday),
+            next_note=v2.next_note(hour))
+        kept = kept + late      # おたより帳には両方書く
 
     (outdir / f"prompt_{pass_name}.txt").write_text(prompt, encoding="utf-8")
     fell_back = False
@@ -269,8 +291,11 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
 
     # ★「次の回でも読む」等、守れない約束を言っていないか（2026-10-05）。
     #   受付後の書き込みを持ち越す仕組みは無い（nordw判断で約束のほうを消した）。自動では直さず警告だけ出す。
+    #   ★2026-12-02: 持ち越す仕組みができた（遅れて届いた分は次の時間に読む）。ただしパスAの台本は
+    #     6・7・8時で同じものが流れるので、時間に依る約束は言えない。約束はパスB（その回だけの台本）に任せ、
+    #     ここではパスAだけを見張る。
     import re as _re
-    for _name, _body in segs:
+    for _name, _body in (segs if pass_name == "a" else []):
         _m = _re.search(r"(次の回|次回)[^。！？\n]{0,8}読む|(?<!曲目の)(あとで|後で)読む|また[^。！？\n]{0,4}読む", _body)
         if _m:
             print(f"::warning title=★守れない約束を言っている（{_name}）::「{_m.group(0)}」"

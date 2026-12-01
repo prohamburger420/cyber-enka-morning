@@ -224,8 +224,16 @@ def resolve_live_api(channel_id: str = CHANNEL_ID) -> str | None:
         return None
 
 
+def _utc(ts: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
 def collect_api(video_id: str, seconds: int, limit: int = 40,
-                log_path: Path | None = None) -> list[dict]:
+                log_path: Path | None = None,
+                late: tuple[datetime, datetime] | None = None) -> list[dict]:
     """公式APIでチャットを集める。集め始めより後の発言だけ。
 
     ⚠ liveChatMessages.list は初回に**過去ぶんの履歴も返す**。
@@ -241,6 +249,11 @@ def collect_api(video_id: str, seconds: int, limit: int = 40,
     #   → APIが返した総数と、窓の外で捨てた分（一番惜しかった時刻つき）を必ず残す。
     seen_raw = 0
     dropped: list[dict] = []
+    # ★★遅れて届いたおたより（2026-12-02 nordw「締め切りに間に合わなかったお便り、次の時間帯でふれる」）。
+    #   APIは集め始めに過去の書き込みも返す（9〜10月の実測45回で最大約25時間ぶん）。
+    #   その中から「前の時間の締め切り後〜今回の受付前」のものを捨てずに取っておく。
+    #   ⚠ この幅の外（募集より前・放送と関係ない時間帯）は従来どおり捨てる。
+    late_got: list[dict] = []
     try:
         v = _api("videos", part="liveStreamingDetails", id=video_id)
         chat_id = (v["items"][0].get("liveStreamingDetails", {})
@@ -264,6 +277,12 @@ def collect_api(video_id: str, seconds: int, limit: int = 40,
                 seen_raw += 1
                 # ★集め始めより前の発言は捨てる（初回レスポンスに履歴が混ざる）
                 if ts and ts < started_utc.isoformat().replace("+00:00", "Z"):
+                    t = _utc(ts)
+                    txt0 = (sn.get("textMessageDetails") or {}).get("messageText", "")
+                    if late and t and late[0] <= t < late[1] and txt0 and len(late_got) < 10:
+                        late_got.append({"author": it["authorDetails"]["displayName"],
+                                         "text": txt0, "ts": ts})
+                        continue
                     dropped.append({"ts": ts,
                                     "author": it["authorDetails"]["displayName"],
                                     "why": "窓より前"})
@@ -299,7 +318,8 @@ def collect_api(video_id: str, seconds: int, limit: int = 40,
         log_path.write_text(json.dumps(
             {"video_id": video_id, "collected_at": started_utc.isoformat(),
              "window_sec": seconds, "via": "api", "messages": got,
-             "raw_count": seen_raw, "dropped": dropped},
+             "raw_count": seen_raw, "dropped": dropped, "late": late_got,
+             "late_window": [x.isoformat() for x in late] if late else None},
             ensure_ascii=False, indent=1), encoding="utf-8")
     return got
 
@@ -345,6 +365,9 @@ def main() -> int:
     # ★放送に合わせる用。日本時間の HH:MM:SS で「いつからいつまで」を指定する
     ap.add_argument("--from-jst", help="この時刻まで待ってから集め始める（例 06:01:00）")
     ap.add_argument("--until-jst", help="この時刻まで集める（例 06:04:00）")
+    # ★遅れて届いたおたよりの幅（日時つき・日本時間）。例 2026-12-03T06:04:00 2026-12-03T07:01:00
+    ap.add_argument("--late-from-jst", help="遅れて届いた分の始まり（YYYY-MM-DDTHH:MM:SS）")
+    ap.add_argument("--late-until-jst", help="遅れて届いた分の終わり（YYYY-MM-DDTHH:MM:SS）")
     a = ap.parse_args()
 
     if a.until_jst:
@@ -368,7 +391,15 @@ def main() -> int:
         return 1
 
     print(f"配信 {vid} から {a.seconds}秒ぶん集めます", flush=True)
-    got = (collect_api if use_api else collect)(vid, a.seconds, a.limit, log_path=a.out)
+    late = None
+    if a.late_from_jst and a.late_until_jst:
+        late = tuple(datetime.fromisoformat(x).replace(tzinfo=JST)
+                     for x in (a.late_from_jst, a.late_until_jst))
+        print(f"遅れて届いた分も拾う: {late[0]:%m/%d %H:%M} 〜 {late[1]:%m/%d %H:%M}", flush=True)
+    if use_api:
+        got = collect_api(vid, a.seconds, a.limit, log_path=a.out, late=late)
+    else:
+        got = collect(vid, a.seconds, a.limit, log_path=a.out)   # 非公式経路は遅れた分を拾わない
     print(f"{len(got)}件 取得 -> {a.out}")
     for m in got[:5]:
         print(f"  {m['author']}: {m['text'][:40]}")

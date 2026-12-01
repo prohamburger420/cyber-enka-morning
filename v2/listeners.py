@@ -50,7 +50,7 @@ def save(kept: list[dict], day: datetime.date, theme: str, path: Path = LEDGER, 
                 continue
             rows = led.setdefault(a, [])
             if not any(r["date"] == d and r["text"] == t for r in rows):
-                rows.append({"date": d, "theme": theme, "text": t})
+                rows.append({"date": d, "theme": m.get("theme") or theme, "text": t})
             led[a] = rows[-KEEP_PER_PERSON:]
         cut = (day - datetime.timedelta(days=KEEP_DAYS)).isoformat()
         led = {a: rs for a, rs in led.items() if rs and rs[-1]["date"] >= cut}
