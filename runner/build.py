@@ -33,6 +33,7 @@ import generate_kozue_asa as v1          # noqa: E402  天気・交通・SA・�
 import generate_v2 as v2                 # noqa: E402  構成・選曲・チャット選別
 import bgm                               # noqa: E402  コーナー別BGM（★本番でも敷く）
 import playlist                          # noqa: E402  放送用M3U（RadioDJが読む）
+import omoide                            # noqa: E402  思い出帳（過去に話したこと）
 from runner import script_api, tts       # noqa: E402
 
 ASSETS = ROOT / "assets"
@@ -185,9 +186,16 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
         log.info("テーマ: %s", pack["theme_of_today"])
         log.info("曲1: %s / %s (%d秒)", pack["song1"]["title"],
                  pack["song1"]["artist"], pack["song1"]["sec"])
+        # ★思い出帳（2026-11-22）。同じテーマ・同じ種の過去回で話したことを渡す。
+        #   ⚠ 空でも番組は作る。ただし件数は必ずログに出す（静かに効いていない状態を見えるように）
+        led = omoide.load()
+        past = omoide.past_for(day, pack, led)
+        log.info("思い出帳: 台帳 %d日分から %d件を渡す %s", len(led), len(past),
+                 [(p["date"], p["corner"]) for p in past])
         prompt = v2.PROMPT_A.format(
             character=character(), rules=v2.COMMON_RULES,
-            datapack=json.dumps(pack, ensure_ascii=False, indent=2))
+            datapack=json.dumps(pack, ensure_ascii=False, indent=2),
+            past=omoide.render(past))
     else:
         pack = json.loads((outdir / "datapack.json").read_text(encoding="utf-8"))
         chat = v2.load_chat(outdir, log)
@@ -214,6 +222,7 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
             theme=pack["theme_of_today"], mails=mails)
 
     (outdir / f"prompt_{pass_name}.txt").write_text(prompt, encoding="utf-8")
+    fell_back = False
     try:
         script = script_api.generate(prompt, log)
     except Exception as e:
@@ -237,6 +246,7 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
               f"{e}")
         from runner import fallback
         script = fallback.build(pack)
+        fell_back = True
     (outdir / f"script_{pass_name}.md").write_text(script, encoding="utf-8")
 
     segs = v1.parse_segments(script)
@@ -356,6 +366,13 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
         if not made_m3u:
             log.error("★M3Uが1本も書けなかった → この回は納品しない")
             return 1
+
+        # ★思い出帳に書く（2026-11-22）。**納品が決まったパスAの本物の台本だけ**。
+        #   フォールバック台本・台本の下見(no_audio)・納品しなかった回は書かない
+        #   （放送されていない話を「もう話した」にしない）。
+        #   ★落ちても番組は止めない。書き戻しは後続の「ニュース台帳を書き戻す」が state/ ごと運ぶ。
+        if pass_name == "a" and not fell_back:
+            omoide.save(day, pack, segs, omoide.summarize(segs, log), log=log)
 
         # ★★アーカイブ（2026-09-09 nordw依頼）。トーク通しを1本のmp3にまとめる。
         #   ⚠ **回ごとに作る**のが肝。おたよりは回ごとに違うのに、パスBは
