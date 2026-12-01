@@ -215,7 +215,12 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
             log.warning("★おたよりが0通 → **パスBは何も作らない**"
                         "（フォールバック版おたよりがそのまま流れる）")
             return 0
-        mails = "\n".join(f"- {m['author']}さん: {m['text']}" for m in kept)
+        # ★おたより帳（2026-12-02）。前にも書いてくれた人には、前回分を添える
+        import listeners
+        real_chat = (outdir / "chat_live.json").exists()   # 無い時は試作用の作り物
+        prev = listeners.past_for(kept, day) if real_chat else {}
+        log.info("おたより帳: %d人中 %d人が前にも書いてくれた人", len(kept), len(prev))
+        mails = "\n".join(listeners.render(m, prev) for m in kept)
         # ★song2は渡さない（2026-09-09）。曲2はおたよりより前に流れるので紹介しない。
         prompt = v2.PROMPT_B.format(
             character=character(), rules=v2.COMMON_RULES,
@@ -373,6 +378,9 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
         #   ★落ちても番組は止めない。書き戻しは後続の「ニュース台帳を書き戻す」が state/ ごと運ぶ。
         if pass_name == "a" and not fell_back:
             omoide.save(day, pack, segs, omoide.summarize(segs, log), log=log)
+        # ★おたより帳に書く（2026-12-02）。本物のチャットの回だけ（作り物の人を常連にしない）
+        if pass_name == "b" and real_chat:
+            listeners.save(kept, day, pack["theme_of_today"], log=log)
 
         # ★★アーカイブ（2026-09-09 nordw依頼）。トーク通しを1本のmp3にまとめる。
         #   ⚠ **回ごとに作る**のが肝。おたよりは回ごとに違うのに、パスBは
