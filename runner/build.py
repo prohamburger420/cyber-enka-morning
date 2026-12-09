@@ -223,6 +223,27 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
                     encoding="utf-8")).get("late") or []
             except Exception as e:
                 log.warning("遅れて届いた分が読めない（無視して続行）: %s", e)
+        # ★★6時の回は、前の日の 9:05 の回（morning.yml の late8 ジョブ）が保存した
+        #   8:04〜9:00 の書き込みを足す（2026-12-09）。翌朝6時に API から拾う作りは働かなかった:
+        #   12/02〜12/09 の7回とも0件。12/09 6:01 の実測で、同じ配信なのに API が返したのは
+        #   前夜 23:57 以降の3件だけ＝前の日の朝までは遡らない。だから当日の 9:05 に取っておく。
+        if hour == 6:
+            p8 = ROOT / "state" / "late8" / "late8.json"
+            try:
+                j8 = json.loads(p8.read_text(encoding="utf-8"))
+                want = (day - datetime.timedelta(days=1)).isoformat()
+                if (j8.get("late_window") or [""])[0].startswith(want):
+                    seen8 = {(m.get("author"), m.get("text")) for m in late_raw}
+                    add8 = [m for m in j8.get("late") or [] if (m.get("author"), m.get("text")) not in seen8]
+                    late_raw = late_raw + add8
+                    log.info("きのう9時に取っておいた8時の回の遅れた分: %d件", len(add8))
+                else:
+                    log.warning("★8時の回の遅れた分の保存が %s のものではない（%s）→ 持ち越しなし",
+                                want, (j8.get("late_window") or ["?"])[0])
+            except FileNotFoundError:
+                log.warning("★8時の回の遅れた分の保存が無い（9:05の回が走らなかった？）→ 持ち越しなし")
+            except Exception as e:
+                log.warning("8時の回の遅れた分が読めない（無視して続行）: %s", e)
         late, late_drop = v2.filter_chat(late_raw)
         for d in late_drop:
             log.warning("遅れて届いた分の除外[%s]: %s", d["_why"], d["text"][:40])

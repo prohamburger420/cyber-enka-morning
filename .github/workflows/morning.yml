@@ -30,14 +30,17 @@ on:
   #     「もうできていれば何もしない」を必ず通す（放送中の.wav上書きを防ぐ）。
   schedule:
     - cron: "10 20 * * *"
+    # ★9:05 JST。8時の回の締め切りのあと（8:04〜9:00）の書き込みを取っておくだけの回（late8 ジョブ）。
+    #   cronは2時間ほど遅れることがあるが、APIは少なくとも6時間前まで返した（12/09 6:01 に前夜23:57の分）ので間に合う。
+    - cron: "5 0 * * *"
   workflow_dispatch:
     inputs:
       pass:
-        description: "a=本編 / b=おたより"
+        description: "a=本編 / b=おたより / late8=8時の回の遅れた分を取っておく（手で試す用）"
         required: true
         default: "a"
         type: choice
-        options: ["a", "b"]
+        options: ["a", "b", "late8"]
       no_audio:
         description: "台本だけ作る（音声を作らない）"
         type: boolean
@@ -72,6 +75,8 @@ jobs:
   #     （欠けたらM3Uを書かない設計）。完了マーカーとしてそのまま使える。
   #   ⚠ 手で作り直したいときは force を立てる。
   check:
+    # ★9:05 の cron と late8 の手動起動では、本編もおたよりも作らない（build は check に続くので一緒に止まる）
+    if: github.event.schedule != '5 0 * * *' && inputs.pass != 'late8'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -102,6 +107,39 @@ jobs:
             echo "$D の番組はまだ無い → 作る"
             echo "done=false" >> $GITHUB_OUTPUT
           fi
+
+  # ★★8時の回の遅れたおたよりを、その日のうちに取っておく（2026-12-09）。
+  #   翌朝6時に API から拾う作りは7回とも0件だった。同じ配信でも API の履歴は前の日の朝まで遡らない
+  #   （12/09 6:01 に返ったのは前夜 23:57 以降の3件だけ）。ここで state/late8/late8.json に置き、
+  #   翌朝6時の回（runner/build.py）がそれを「きのうのテーマのおたより」として読む。
+  #   ★落ちても番組には響かない（持ち越しが無いだけ）。ただし黙って落ちないよう warning を出す。
+  late8:
+    if: github.event.schedule == '5 0 * * *' || inputs.pass == 'late8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      YT_API_KEY: ${{ secrets.YT_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 8:04〜9:00 の書き込みを取っておく
+        run: |
+          pip install -q boto3
+          DAY=$(TZ=Asia/Tokyo date +%F)
+          mkdir -p late8
+          # --seconds 1：今からの受付は要らない。API の最初の1回で返る履歴から、遅れた分の幅だけ拾う
+          python v2/chat_collect.py --seconds 1 \
+              --late-from-jst "${DAY}T08:04:00" --late-until-jst "${DAY}T09:00:00" \
+              --out late8/late8.json \
+            || echo "::warning title=8時の回の遅れたおたよりを取れなかった::翌朝6時の持ち越しは無し"
+          python -c "import json;j=json.load(open('late8/late8.json',encoding='utf-8'));print('取っておいた遅れた分:',len(j.get('late') or []),'件 / APIが返した総数',j.get('raw_count'))" || true
+          python infra/r2.py push late8 state/late8
 
   build:
     needs: check
