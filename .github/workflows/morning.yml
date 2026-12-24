@@ -40,7 +40,11 @@ on:
         required: true
         default: "a"
         type: choice
-        options: ["a", "b", "late8"]
+        options: ["a", "b", "late8", "redo"]
+      only:
+        description: "redo専用。声を作り直すブロック（talk1 traffic sa news mail_fb uranai ending）"
+        required: false
+        default: ""
       no_audio:
         description: "台本だけ作る（音声を作らない）"
         type: boolean
@@ -154,6 +158,7 @@ jobs:
       PASS: ${{ inputs.pass || 'a' }}
       WARM_WAIT: ${{ inputs.warm_wait || '0' }}
       HOUR: ${{ inputs.hour || '6' }}
+      ONLY: ${{ inputs.only }}
       # ★空なら各ステップで「今日(JST)」に倒す。cron起動では常に空
       DATE: ${{ inputs.date }}
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -292,8 +297,8 @@ jobs:
       #   ＝おたよりを作っても**放送に乗らない**。
       #   ⚠ パスBの起動方法が未決だったため、**一度も本番で走っていなかった**。
       #     走らせていれば初回で落ちて分かったはず。
-      - name: パスAの成果物を取ってくる（パスBのみ）
-        if: env.PASS == 'b'
+      - name: パスAの成果物を取ってくる（パスBと作り直し）
+        if: env.PASS != 'a'
         run: |
           D=out/${DATE:-$(TZ=Asia/Tokyo date +%F)}
           python infra/r2.py pull "$D" "$D"
@@ -352,12 +357,12 @@ jobs:
 
       - name: 台本と音声を作る
         run: |
-          python -m runner.build --pass "$PASS" --hour "$HOUR" ${DATE:+--date "$DATE"} ${{ inputs.no_audio && '--no-audio' || '' }}
+          python -m runner.build --pass "$PASS" --hour "$HOUR" ${ONLY:+--only "$ONLY"} ${DATE:+--date "$DATE"} ${{ inputs.no_audio && '--no-audio' || '' }}
 
       # ★台帳の書き戻しは納品より先。ここが落ちても納品は済ませたい…わけではなく、
       #   逆に「読んだのに記録が残らない」と翌朝また同じ話題を読む。だから先に確実に戻す。
       - name: ニュース台帳を書き戻す
-        if: always()
+        if: always() && env.PASS != 'redo'
         continue-on-error: true
         run: python infra/r2.py push state state
 
@@ -382,8 +387,12 @@ jobs:
       # ⚠★`no_audio` は下見なので**納品しない**。音声の無い成果物をR2へ流すと、
       #   VPSがそれを降ろして、その日の音声を欠けた状態にする。
       #   台本は下の「結果を持ち帰る」（Actionsのartifact）で受け取れる。
+      - name: 作り直した1本だけを納品
+        if: env.PASS == 'redo' && !inputs.no_audio
+        run: python infra/r2.py push redo out
+
       - name: R2へ納品
-        if: ${{ !inputs.no_audio }}
+        if: env.PASS != 'redo' && !inputs.no_audio
         run: |
           python infra/r2.py push out out
           python infra/r2.py prune out --days 7
@@ -402,5 +411,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: morning-${{ inputs.pass || 'a' }}
-          path: out/
+          path: ${{ inputs.pass == 'redo' && 'redo/' || 'out/' }}
           if-no-files-found: error

@@ -89,7 +89,35 @@ def character() -> str:
     return p.read_text(encoding="utf-8").rstrip()
 
 
-def synth_segments(segs, outdir: Path, log) -> tuple[list[Path], list[str]]:
+def _synth_checked(body: str, wav: Path, name: str, takes: int, log) -> None:
+    """合成して、声が伸びっぱなしなら乱数の種を変えて作り直す（2026-12-25）。
+
+    ★12/25 のエンディングが「言葉ああああ」と2秒伸びて放送に乗った。種を固定しているので、
+      同じ台本を同じ種で作り直しても必ず同じ失敗になる。だから種を1つずらす。
+    ★全部だめなら、いちばん伸びの短い回を使う（番組は止めない。警告は出す）。
+    """
+    import shutil
+    import soundfile as sf
+    from runner import nobi
+    best, keep = None, wav.with_suffix(".best.wav")
+    for i in range(takes):
+        tts.synth(body, str(wav), corner=name, seed=tts.SEED + i)
+        data, sr = sf.read(str(wav))
+        sec, at = nobi.longest(data, sr)
+        log.info("  %s 伸びの検査: いちばん長い所 %.2f秒（%.1f秒目）", name, sec, at)
+        if sec < nobi.LIMIT:
+            keep.unlink(missing_ok=True)      # out/ に残すと放送機まで運ばれる
+            return
+        log.warning("★%s 声が %.1f秒伸びている（%.1f秒目）→ 種を変えて作り直す", name, sec, at)
+        if best is None or sec < best[0]:
+            best = (sec, i)
+            shutil.copy2(wav, keep)
+    shutil.move(str(keep), str(wav))
+    print(f"::warning title=★声の伸びが直らなかった（{name}）::{best[0]:.1f}秒。放送を耳で確かめること")
+
+
+def synth_segments(segs, outdir: Path, log, only: str = "",
+                   takes: int = 4) -> tuple[list[Path], list[str]]:
     """ブロックごとに合成。1つ落ちても他を巻き込まないが、**落ちたことは必ず返す**。
 
     ★2026-09-05 方針変更: 以前は「無音の放送より欠けた放送のほうがまし」としていたが、
@@ -102,6 +130,8 @@ def synth_segments(segs, outdir: Path, log) -> tuple[list[Path], list[str]]:
     # ★欠けたブロックを覚えておく。呼び元が「配るかどうか」を決める
     failed: list[str] = []
     for idx, (name, body) in enumerate(segs, 1):
+        if only and name != only:
+            continue
         wav = outdir / f"seg_{idx:02d}_{name}.wav"
         t0 = time.time()
         # ★1回だけ作り直す（2026-09-05）。実際に news が1回で落ちて欠けた。
@@ -109,7 +139,7 @@ def synth_segments(segs, outdir: Path, log) -> tuple[list[Path], list[str]]:
         err = None
         for attempt in (1, 2):
             try:
-                tts.synth(body, str(wav), corner=name)
+                _synth_checked(body, wav, name, takes, log)
                 err = None
                 break
             except Exception as e:
@@ -172,12 +202,22 @@ def synth_segments(segs, outdir: Path, log) -> tuple[list[Path], list[str]]:
 
 
 def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
-        hour: int = 6) -> int:
+        hour: int = 6, only: str = "") -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     log = logging.getLogger("build")
     t0 = time.time()
     outdir = OUT / day.isoformat()
     outdir.mkdir(parents=True, exist_ok=True)
+
+    if pass_name == "redo":
+        # ★できあがった番組の1ブロックだけ、同じ台本で声を作り直す（2026-12-25）。
+        #   out/ には触らず redo/ に1本だけ置く。おたよりの回と時間が重なっても、ほかのファイルを巻き戻さない。
+        segs = v1.parse_segments((outdir / "script_a.md").read_text(encoding="utf-8"))
+        dst = ROOT / "redo" / day.isoformat()
+        dst.mkdir(parents=True, exist_ok=True)
+        made, failed = synth_segments(segs, dst, log, only=only)
+        log.info("作り直し: %s 失敗: %s", [p.name for p in made], failed)
+        return 0 if len(made) == 1 and not failed else 1
 
     if pass_name == "a":
         pack = v2.build_pack(day, log, traffic_live)
@@ -364,7 +404,8 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
         log.warning("語尾チェックは動かなかった（番組は続行）: %s", e)
 
     if not no_audio:
-        made, failed = synth_segments(segs, outdir, log)
+        # ★おたよりは締切があるので、作り直しは1回まで（1回で約70秒のびる）
+        made, failed = synth_segments(segs, outdir, log, takes=4 if pass_name == "a" else 2)
         log.info("音声 %d本", len(made))
         if not made:
             log.error("音声が1本も作れなかった")
@@ -451,7 +492,8 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pass", dest="pass_name", choices=["a", "b"], required=True)
+    ap.add_argument("--pass", dest="pass_name", choices=["a", "b", "redo"], required=True)
+    ap.add_argument("--only", default="", help="redo専用。作り直すブロック名（ending など）")
     ap.add_argument("--date", default=None, help="YYYY-MM-DD（既定は今日）")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--traffic-live", action="store_true")
@@ -461,7 +503,9 @@ def main() -> int:
     a = ap.parse_args()
     day = (datetime.date.fromisoformat(a.date) if a.date
            else datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date())
-    return run(a.pass_name, day, a.no_audio, a.traffic_live, a.hour)
+    if a.pass_name == "redo" and not a.only:
+        ap.error("--pass redo には --only が要る")
+    return run(a.pass_name, day, a.no_audio, a.traffic_live, a.hour, a.only)
 
 
 if __name__ == "__main__":

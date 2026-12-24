@@ -74,7 +74,7 @@ def _fix_yomi(text: str) -> str:
 
 
 def synth(text: str, out_path: str, corner: str | None = None,
-          speed: float = SPEED) -> str:
+          speed: float = SPEED, seed: int = SEED) -> str:
     import soundfile as sf
     # ★★出力先は get_tts() の**前に**絶対パスへ直すこと（2026-09-05 実測でバグ）。
     #   get_tts() は GPT-SoVITS のフォルダへ chdir する。その後に相対パスを解決すると
@@ -89,7 +89,7 @@ def synth(text: str, out_path: str, corner: str | None = None,
     #   ⚠ 設定は**使われたことをログに出して初めて確認できる**。
     #     定義しただけでは、届いているかどうか分からない。
     print(f"  [{corner or '既定'}] 参照音声={Path(ref_wav).name} "
-          f"speed={speed} split={SPLIT_METHOD} seed={SEED} parallel={PARALLEL_INFER}",
+          f"speed={speed} split={SPLIT_METHOD} seed={seed} parallel={PARALLEL_INFER}",
           flush=True)
     tts = get_tts()
     # ★★プロセス内の最初の1本は捨てる（2026-09-05 実測）。
@@ -118,7 +118,7 @@ def synth(text: str, out_path: str, corner: str | None = None,
         "return_fragment": False, "parallel_infer": PARALLEL_INFER,
         # ★seedを固定しないと同じ台本でも毎回違う音が出る（既定 -1 ＝ランダム）。
         #   ローカルと同じ値にすること。voice_config.py が正本。
-        "seed": SEED,
+        "seed": seed,
     }))
     sf.write(out_path, audio, sr)
     return out_path
