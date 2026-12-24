@@ -23,7 +23,7 @@ pack = v2.build_pack(datetime.date.today(), __import__("logging").getLogger("aud
 
 def prompt_for(p):
     return v2.PROMPT_A.format(character="（略）", rules=v2.COMMON_RULES,
-                              datapack=json.dumps(p, ensure_ascii=False, indent=2))
+                              datapack=json.dumps(p, ensure_ascii=False, indent=2), past="")
 
 
 ok = True
@@ -64,7 +64,7 @@ check("SA null の歯止め", "sa_of_today が null の日は" in prompt_for(p3)
 
 # 4) おたより（パスB）: 0通なら呼ばれない＋プロンプトにも禁止が書いてある
 prb = v2.PROMPT_B.format(character="（略）", rules=v2.COMMON_RULES,
-                         theme="テーマ", mails="- Aさん: あああ")
+                         theme="テーマ", mails="- Aさん: あああ", late="", next_note="", station="")
 check("おたよりの捏造禁止", "1文字も創作しない" in prb, "実在の人が書いたもの、と明記")
 
 print("\n" + ("★全部通った" if ok else "★通っていないものがある"))

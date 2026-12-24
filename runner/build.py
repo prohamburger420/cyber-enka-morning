@@ -34,6 +34,7 @@ import generate_v2 as v2                 # noqa: E402  構成・選曲・チャ�
 import bgm                               # noqa: E402  コーナー別BGM（★本番でも敷く）
 import playlist                          # noqa: E402  放送用M3U（RadioDJが読む）
 import omoide                            # noqa: E402  思い出帳（過去に話したこと）
+import genba                             # noqa: E402  おたよりに添える局のデータ
 from runner import script_api, tts       # noqa: E402
 
 ASSETS = ROOT / "assets"
@@ -306,7 +307,8 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
             character=character(), rules=v2.COMMON_RULES,
             theme=pack["theme_of_today"], mails=mails,
             late=v2.render_late([listeners.render(m, prev) for m in late], late_theme, yesterday),
-            next_note=v2.next_note(hour))
+            next_note=v2.next_note(hour),
+            station=genba.render(kept + late, pack, log))
         kept = kept + late      # おたより帳には両方書く
 
     (outdir / f"prompt_{pass_name}.txt").write_text(prompt, encoding="utf-8")
@@ -362,6 +364,14 @@ def run(pass_name: str, day: datetime.date, no_audio: bool, traffic_live: bool,
             print(f"::warning title=★守れない約束を言っている（{_name}）::「{_m.group(0)}」"
                   "受付後の書き込みを次の回で読む仕組みは無い")
             log.warning("★守れない約束: %s 「%s」", _name, _m.group(0))
+
+    # ★台本を作る側の言葉が台詞に漏れていないか（2026-12-25）。12月に「もう四段目に入ったところ」
+    #   「続きものの話もするわ」「もう十七回目」が放送に乗った。直さず警告だけ出す。
+    for _name, _body in segs:
+        _m = _re.search(r"[一二三四1-4]段目|続きもの|登場回数|(十[一二三四五六七八九]?|[1-9][0-9])回目", _body)
+        if _m:
+            print(f"::warning title=★裏の言葉が台詞に出ている（{_name}）::「{_m.group(0)}」")
+            log.warning("★裏の言葉: %s 「%s」", _name, _m.group(0))
 
     # ★★読みの二重チェック（2026-09-10）。pyopenjtalk と UniDic で読ませて、
     #   **食い違ったところだけ**知らせる。きっかけは「急がば回れ」が

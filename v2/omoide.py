@@ -21,6 +21,10 @@
     traffic                … 同じ思い出の種の回
     uranai                 … 同じ切り口の回
     sa                     … 同じ思い出の種の回
+    news                   … 同じ人が出た回（新しい順に4回）と、直近5日（2026-12-25 追加）
+    lucky                  … 占いのラッキーアイテムだけ。直近14日（2026-12-25 追加）
+★news と lucky を足した理由: 台帳が「誰が出たか」しか渡しておらず、マグマ☆シゲルが 12/3・10・25 の
+  3回とも同じCMの話と同じ名言だった。ラッキーアイテムは23日で靴下5回（同じ切り口の回しか見ていなかった）。
 ★ここで落ちたら放送が飛ぶ。読み書きはすべて空に倒す（例外を外へ出さない）。
 """
 import datetime
@@ -34,6 +38,7 @@ LEDGER = BASE / "state" / "omoide.json"
 SEED = BASE / "v2" / "omoide_seed.json"
 KEEP_DAYS = 120      # テーマ20日周期で約6回ぶん。台帳が永久に伸びないように
 SHOW_N = 2           # 同じキーの過去回を何回ぶん渡すか（新しい順）
+NEWS_SAME, NEWS_DAYS, LUCKY_DAYS = 4, 5, 14
 
 # どのコーナーを、datapack のどのキーで引くか
 _BY = {
@@ -42,10 +47,10 @@ _BY = {
     "uranai_angle": ("uranai",),
     "sa_episode": ("sa",),
 }
-_CORNERS = [c for cs in _BY.values() for c in cs]
+_CORNERS = [c for cs in _BY.values() for c in cs] + ["news"]
 _NAMES = {"talk1": "オープニングの思い出話", "mail_fb": "予備のおたより",
           "ending": "エンディング", "traffic": "交通情報の思い出",
-          "uranai": "占い", "sa": "SAの思い出"}
+          "uranai": "占い", "sa": "SAの思い出", "news": "電脳芸能ニュース"}
 
 
 def _read(p: Path) -> dict:
@@ -56,7 +61,17 @@ def _read(p: Path) -> dict:
 
 
 def load(path: Path = LEDGER, seed: Path = SEED) -> dict:
-    return {**_read(seed), **_read(path)}
+    out = {d: dict(v) for d, v in _read(seed).items()}
+    for d, v in _read(path).items():
+        # ★要約はコーナーごとに重ねる（2026-12-25）。11/23〜12/25 の台帳にはニュースの要約が無く、
+        #   種のほうにだけある。日ごと丸ごと上書きすると、その分が消える。
+        old = out.get(d, {})
+        out[d] = {**old, **v, "sum": {**(old.get("sum") or {}), **(v.get("sum") or {})}}
+    return out
+
+
+def _cast(pack: dict) -> list[str]:
+    return [c for it in ((pack.get("geinou") or {}).get("items") or []) for c in it.get("cast", [])]
 
 
 def save(day: datetime.date, pack: dict, segs, sums: dict,
@@ -67,6 +82,7 @@ def save(day: datetime.date, pack: dict, segs, sums: dict,
         led = _read(path)
         led[day.isoformat()] = {
             **{k: pack.get(k) for k in _BY},
+            "cast": _cast(pack),
             "sum": sums,
             "segs": {n: b for n, b in segs if n in _CORNERS},
         }
@@ -86,7 +102,9 @@ SUM_PROMPT = """ラジオ台本のコーナーを、それぞれ1行（60字以�
 要約に入れるのは「話した出来事（だれと・どこで・何が起きたか）と、使った小道具・オチ」だけ。
 占いのコーナーは「1位・2位・3位・最下位の中身と、ラッキーアイテム」を並べる。
 エンディングは「締めで言った励ましの中身」。
-台詞の言い回しは写さない（要約の言葉で書く）。挨拶・募集の案内・名乗りは書かない。
+news だけは150字以内。出てきた人ごとに「名前：話した経歴・出来事・名言の中身」を「／」で並べる。チャンネルの新着は「新着：中身」。
+占いがあれば、もう1行「lucky<TAB>ラッキーアイテムの品名だけ」を足す。
+台詞の言い回しは写さない（要約の言葉で書く。news の名言だけは、見分けられるように短く引いてよい）。挨拶・募集の案内・名乗りは書かない。
 ★曲名・曲紹介・歌手名・天気は書かない（曲名は表記がずれると読み間違いの元になる）。
 出力は1コーナー1行、「コーナー名<TAB>要約」の形だけ。ほかに何も書かない。
 
@@ -127,7 +145,8 @@ def _parse(text: str, body) -> dict:
     out = {}
     for line in text.splitlines():
         m = re.match(r"\s*[-*・]?\s*(?:===\s*)?(\w+?)(?:\s*===)?\s*(?:\t|[:：]|\s{2,}|\s)\s*(.+)", line)
-        if m and m.group(1) in body and m.group(1) not in out:
+        ok = m and (m.group(1) in body or (m.group(1) == "lucky" and "uranai" in body))
+        if ok and m.group(1) not in out:
             out[m.group(1)] = m.group(2).strip()
     return out
 
@@ -146,6 +165,16 @@ def past_for(day: datetime.date, pack: dict, led: dict, n: int = SHOW_N) -> list
                 s = (led[d].get("sum") or {}).get(c)
                 if s:
                     out.append({"date": d, "corner": c, "text": s})
+    cast, days = set(_cast(pack)), [d for d in sorted(led) if d < today]
+    since = lambda n: (day - datetime.timedelta(days=n)).isoformat()   # noqa: E731
+    news = [d for d in days if (led[d].get("sum") or {}).get("news")]
+    same = [d for d in news if cast & set(led[d].get("cast") or [])][-NEWS_SAME:]
+    for d in sorted(set(same) | {d for d in news if d >= since(NEWS_DAYS)}):
+        out.append({"date": d, "corner": "news", "text": led[d]["sum"]["news"]})
+    for d in days:
+        s = (led[d].get("sum") or {}).get("lucky")
+        if s and d >= since(LUCKY_DAYS):
+            out.append({"date": d, "corner": "lucky", "text": s})
     return out
 
 
@@ -163,8 +192,21 @@ def render(past: list[dict]) -> str:
         "そのコーナーでは、**下に無い別の出来事**を選ぶ。\n"
         "★占いは、同じ切り口でも**順位の中身とラッキーアイテムを下と変える**。\n"
         "★エンディングの励ましも、下と違う角度から言う。\n")
-    rows = [f"- {p['date']}・{_NAMES[p['corner']]}: {p['text']}" for p in past]
-    return head + "\n".join(rows) + "\n\n"
+    row = lambda p: f"- {p['date']}・{_NAMES[p['corner']]}: {p['text']}"   # noqa: E731
+    same = [row(p) for p in past if p["corner"] not in ("news", "lucky")]
+    news = [row(p) for p in past if p["corner"] == "news"]
+    lucky = list(dict.fromkeys(p["text"] for p in past if p["corner"] == "lucky"))
+    out = ""
+    if same:
+        out += head + "\n".join(same) + "\n\n"
+    if news:
+        out += ("# 電脳芸能ニュースで、もう話したこと\n"
+                "★★同じ人の同じ経歴・同じセリフ・同じ名言・同じ出来事を、もう一度話さない。"
+                "別の人の話でも、下と同じ筋（例: 数が足りなくてもめた）は使わない。\n"
+                + "\n".join(news) + "\n\n")
+    if lucky:
+        out += "# 最近のラッキーアイテム（今日は使わない）\n" + "、".join(lucky) + "\n\n"
+    return out
 
 
 def _test() -> None:
@@ -177,12 +219,25 @@ def _test() -> None:
         p = Path(t) / "o.json"
         assert save(d, pack, segs, {"talk1": "要約あ"}, path=p)
         led = load(p, seed=Path(t) / "none.json")
-        assert "news" not in led[d.isoformat()]["segs"]
+        assert "news" in led[d.isoformat()]["segs"]
         nxt = d + datetime.timedelta(days=20)
         past = past_for(nxt, pack, led)
         assert past == [{"date": "2026-12-01", "corner": "talk1", "text": "要約あ"}], past
         assert past_for(d, pack, led) == []          # 当日は自分を引かない
         assert "要約あ" in render(past) and render([]) == ""
+    led = {"2026-11-20": {"cast": ["甲"], "sum": {"news": "甲：CM"}},
+           "2026-11-21": {"cast": ["乙"], "sum": {"news": "乙：釣り", "lucky": "鈴"}},
+           "2026-11-29": {"cast": ["乙"], "sum": {"news": "乙：小説", "lucky": "靴下"}}}
+    got = past_for(d, {"geinou": {"items": [{"cast": ["甲"]}]}}, led)
+    assert [(p["date"][5:], p["corner"]) for p in got] == [
+        ("11-20", "news"), ("11-29", "news"), ("11-21", "lucky"), ("11-29", "lucky")], got
+    assert "鈴、靴下" in render(got) and "甲：CM" in render(got)
+    with tempfile.TemporaryDirectory() as t:       # 種の news と、台帳の talk1 が両方残る
+        a, b2 = Path(t) / "a.json", Path(t) / "b.json"
+        a.write_text(json.dumps({"x": {"sum": {"news": "N"}, "cast": ["甲"]}}), encoding="utf-8")
+        b2.write_text(json.dumps({"x": {"sum": {"talk1": "T"}}}), encoding="utf-8")
+        assert load(b2, seed=a)["x"] == {"sum": {"news": "N", "talk1": "T"}, "cast": ["甲"]}
+    assert _parse("uranai\tA\nlucky\t鈴", {"uranai": 1}) == {"uranai": "A", "lucky": "鈴"}
     b = {"talk1": 1, "uranai": 1, "ending": 1, "sa": 1}
     got = _parse("talk1\tA\nuranai: B\n- ending：C\nsa  D\nnews\tX", b)
     assert got == {"talk1": "A", "uranai": "B", "ending": "C", "sa": "D"}, got

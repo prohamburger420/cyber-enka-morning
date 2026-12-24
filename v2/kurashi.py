@@ -38,8 +38,9 @@ def tsuzuki(day: datetime.date) -> dict | None:
     if off not in STEP_DAYS:
         return None
     k = STEP_DAYS.index(off)
-    return {"話題": th["話題"], "今日の段": th["段"][k],
-            "これまでの段": th["段"][:k], "何段目": f"{k + 1}/{len(th['段'])}"}
+    # ★「何段目」は渡さない。「続きもの」「段」という言葉も使わない（2026-12-25）。
+    #   渡した言葉がそのまま台詞になり「もう四段目に入ったところ」と放送で言った。
+    return {"話題": th["話題"], "今回話すこと": th["段"][k], "前に話したこと": th["段"][:k]}
 
 
 def kibun(day: datetime.date) -> str:
@@ -51,10 +52,10 @@ def _test() -> None:
     d = START
     assert tsuzuki(d - datetime.timedelta(days=1)) is None
     a = tsuzuki(d)
-    assert a["これまでの段"] == [] and a["何段目"] == "1/4", a
+    assert a["前に話したこと"] == [] and "段" not in "".join(a), a
     assert tsuzuki(d + datetime.timedelta(days=1)) is None
     c = tsuzuki(d + datetime.timedelta(days=6))
-    assert len(c["これまでの段"]) == 3 and c["話題"] == a["話題"], c
+    assert len(c["前に話したこと"]) == 3 and c["話題"] == a["話題"], c
     assert tsuzuki(d + datetime.timedelta(days=8))["話題"] != a["話題"]
     t = _tbl()
     assert all(len(x["段"]) == len(STEP_DAYS) for x in t["tsuzuki"])
