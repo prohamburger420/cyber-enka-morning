@@ -1,48 +1,150 @@
-# 新しい声が本番の機械で何倍速で作れるかを測る（2026-12-25）。
-# ★放送には触らない: R2へは書き込まない（見本の音声を読むだけ）。結果はartifactで受け取る。
+# 番組1回分の声を、本番と同じ手順で試す（2026-12-25）。手で動かした時だけ走る。
+# ★放送には触らない: R2からは読むだけ。書き込み・納品はしない。結果はartifactで受け取る。
+# ★途中の手順は morning.yml の写し。向こうを変えたら、ここも合わせること。
 name: voice-test
 on:
   workflow_dispatch:
-  push:
-    branches: [irodori]
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      GSV_DIR: ${{ github.workspace }}/gsv
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: GPT-SoVITS を取得（固定コミット）
+        run: |
+          git clone --depth 1 https://github.com/RVC-Boss/GPT-SoVITS.git gsv
+          cd gsv && git fetch --depth 1 origin d523079fc05d9a8028d6085bffe4a2757c32abb6
+          git checkout d523079fc05d9a8028d6085bffe4a2757c32abb6
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py311-gsv-d523079
+
+      - name: 依存を入れる
+        run: |
+          # ★版はローカルの動作確認済みに固定する。torchaudio を上げると
+          #   torchaudio.load が TorchCodec を要求して落ちる（2026-09-05 実測）
+          # ★★torch を制約ファイルで**全部のpipに**固定する（2026-11-22）。
+          #   x-transformers 2.32.0（11/18公開）が assoc-scan → accelerated-scan 経由で
+          #   torch>=2.9 を要求し、pip が torch を 2.15 に上げた → torchaudio 2.8 が
+          #   libtorchaudio.so を読めず**音声0本で11/19〜21の番組が全滅**。コードは無変更、外が変わった。
+          #   -c を付けると pip は torch を上げずに、上げを要求する側を古い版に下げて解く。
+          echo torch==2.8.0 > pin.txt && echo torchaudio==2.8.0 >> pin.txt
+          pip install -q torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          grep -vE 'onnxruntime-gpu|^torchaudio' gsv/requirements.txt > req.txt
+          pip install -q -c pin.txt -r req.txt
+          # ⚠★★yt-dlp を忘れていた（2026-09-06 発覚）。chat_collect.py は
+          #   「いま配信中の動画ID」を **yt-dlpのCLI** で引く。入っていないので
+          #   FileNotFoundError → 握りつぶし → 「配信中の動画が見つからない」。
+          #   ＝**おたよりは本番で一度も取れていなかった。**
+          # ★fugashi/unidic-lite は読みの二重チェック用（v2/yomi_diff.py）。
+          #   pyopenjtalk が「急がば」を**キューガバ**と読んで放送に乗った（9/7）ので、
+          #   別の辞書と突き合わせて食い違いを警告する。無くても番組は動く。
+          pip install -q -c pin.txt boto3 anthropic pytchat yt-dlp fugashi unidic-lite 'numpy==1.26.4' 'transformers==4.50.0' 'soundfile==0.14.0'
+          # ★ffmpegと同じ轍を踏まないよう、**入ったことをここで確かめる**。
+          #   （`|` を使わない。パイプの終了コードは右側のものになる）
+          command -v yt-dlp
+          # ★入った版を確かめる。違えば**ここで**落とす（合成まで行って音声0本で気づくのでは遅い）
+          python -c "import torch, torchaudio; v=(torch.__version__, torchaudio.__version__); print('PINNED', *v); assert all(x.startswith('2.8.0') for x in v), v"
+
+      # ★★BGMのミックスに ffmpeg/ffprobe が要る（2026-09-05 実測）。
+      #   ⚠ **ubuntu-latest には入っていない。** 「入っているはず」で書いて落ちた。
+      #   ⚠★ しかも最初に置いたガードが `ffmpeg -version | head -1` だったため、
+      #     **パイプの終了コードは head のもの＝ffmpegが無くても成功**していた。
+      #     ＝「測定系が生きているか」を確かめずに測っていた。ガードは
+      #     **無い時に本当に落ちること**を確かめてから置く。
+      #   ★ここに置くのは、パスBの待機(WARM_WAIT)より**手前**にするため。
+      #     後ろに置くと、放送が始まってからaptを叩くことになる。
+      - name: ffmpeg を入れる
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          command -v ffmpeg && command -v ffprobe
+
+      # ★★英語g2pが使うNLTKの辞書を先に落とす（2026-09-05 実測で news が2回落ちた）。
+      #   台本に**英字が混じると英語のg2p(g2p_en)が走り**、NLTKの品詞タガーを要求する。
+      #   今日は電脳芸能ニュースに「HOT LIMIT」「T.M.Revolution」が入って踏んだ。
+      #   ⚠ GPT-SoVITSが自動で落とすのは**旧名の `averaged_perceptron_tagger`** だが、
+      #     新しいNLTKは **`averaged_perceptron_tagger_eng`** を探すので見つからない。
+      #   ★これは「その日の台本に英字が入ったときだけ落ちる」＝**日によって出たり出なかったり**する。
+      #     以前 news だけが落ちて 6/7ブロックが納品された件も、ほぼ同じ原因のはず。
+      - name: 英語g2pの辞書を落とす
+        run: |
+          python - <<'EOF'
+          import nltk
+          for r in ("averaged_perceptron_tagger_eng", "averaged_perceptron_tagger",
+                    "cmudict", "punkt_tab"):
+              ok = nltk.download(r, quiet=True)
+              print(("OK  " if ok else "NG  ") + r)
+          EOF
+
+      - uses: actions/cache@v4
+        id: models
+        with:
+          path: |
+            gsv/GPT_SoVITS/pretrained_models
+            assets
+          # ★assets は毎回引くので、ここを手で上げる必要はもう無い。
+          #   （以前は上げ忘れると古い辞書・古いBGMのまま走った）
+          key: r2-models-v3
+
+      # 共通モデル(1.3GB)はキャッシュが当たれば引かない
+      - name: 共通モデルを取ってくる
+        if: steps.models.outputs.cache-hit != 'true'
+        run: python infra/r2.py pull runtime/pretrained_models gsv/GPT_SoVITS/pretrained_models
+
+      # ★★番組の資産は**毎回引く**（2026-09-05）。
+      #   ⚠ 以前はキャッシュが当たると丸ごと飛ばしていたので、
+      #     **読みの辞書やBGMを差し替えても本番には届かなかった**。
+      #     キーを手で上げる運用は必ず忘れる（実際に忘れかけた）。
+      #   ★r2.py pull は**中身が同じものは落とさない**（ETag照合）ので、
+      #     毎回引いても実際に流れるのは変わったファイルだけ。
+      #     キャッシュはダウンロード量の削減として効いたまま。
+      - name: 番組の資産を取ってくる（差分だけ流れる）
+        run: python infra/r2.py pull assets assets
+
+      # ★新しい声（2026-12-25）。版を固定し、署名とSHA-256は本体側が確かめる。
+      #   ⚠ ここが落ちても止めない。tts.py がいままでの声（GPT-SoVITS）に切り替える
       - uses: actions/cache@v4
         with:
           path: ~/.cache/speech.cpp/models
           key: irodori-v5-mf-0.2.1
-      - name: 本体とモデル
+      - name: 新しい声の本体とモデル
+        continue-on-error: true
+        timeout-minutes: 8
         run: |
           curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh -o /tmp/iro.sh
           sh /tmp/iro.sh --version 0.2.1 --no-modify-path
           ~/.local/bin/irodori-cpu pull irodori-tts-v5-mf
-      - name: 見本の音声を取ってくる（読むだけ）
-        env:
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+
+      - name: 読み・アクセントの辞書を適用
+        run: python voice/apply_userdict.py
+
+      - name: 今日の台本を取ってくる（読むだけ）
         run: |
-          pip install -q boto3
-          python infra/r2.py pull assets/ref/irodori assets/ref/irodori
-          ls assets/ref/irodori
-      - name: 2コーナー作って時間を測る
+          python infra/r2.py pull "out/$(TZ=Asia/Tokyo date +%F)" /tmp/day
+          ls /tmp/day | head -30
+      - name: 通しで作る
         run: |
-          mkdir -p out
-          grep -m1 'model name' /proc/cpuinfo; nproc; grep -c -w avx512f /proc/cpuinfo || true
-          python runner/voice_test.py
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          python -m runner.voice_test /tmp/day/script_a.md
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: voice-test
-          path: out/
+          path: out_test/
           if-no-files-found: error
           retention-days: 7
