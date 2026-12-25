@@ -12,15 +12,25 @@ import base64
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REFS = ROOT / "assets" / "ref" / "irodori"
 BIN = Path.home() / ".local" / "bin" / "irodori-cpu"
-MODEL = "irodori-tts-v5-mf"
+BASE = "irodori-tts-v5-mf"                 # 素のモデル。下の KOZUE が使えない時の控え
+# ★あみたろさんの喋り(06・02・04)を覚えさせた差分を、半分の強さで BASE に足したもの（12/25 nordw「３」）。
+#   ぜんぶ足すと言葉が崩れやすい（聞き違い 3.2%→半分なら2.5%）。R2の runtime/irodori から取ってくる
+KOZUE = Path.home() / ".cache" / "kozue" / "kozue-mfl05-v1-Q8_0.gguf"
+STEPS = {str(KOZUE): 8}                    # 仕上げの回数。BASE は既定の4のまま
+TAKES = 3                                  # 段落ごとに喋らせる回数の上限。一番言えている回を使う
+GOOD = 0.0                                 # 聞き違いがこれ以下なら、そこでやめる
+BUDGET = {"mail": 40}                      # 2回目からの喋り直しに使ってよい秒数（コーナーごと）
+BUDGET_DEFAULT = 150
 STYLE = "明るく親しみやすい、朝のラジオのおしゃべり。となりの人に話しかけるように、テンポよく、語尾は短く切る。"
 TAG_DEFAULT = "[warm, conversational]"
 TAG = {"talk1": "[cheerful, animated]", "news": "[amused, conversational]",
@@ -30,6 +40,8 @@ GAP = 0.5            # 段落と段落のあいだの無音（秒）
 WAIT = 240           # 1回の返事を待つ上限（秒）。黙り込んだら止めて、いままでの声へ
 
 _proc = None
+_model = None
+_kiku_ng = False
 
 
 def split(text: str) -> list[str]:
@@ -75,26 +87,45 @@ def _worker():
     refs = sorted(REFS.glob("*.wav"))
     if not refs or not BIN.exists():
         raise RuntimeError(f"新しい声の準備が無い: 見本{len(refs)}本 本体{'あり' if BIN.exists() else 'なし'}")
+    last = None
+    for model in ([str(KOZUE)] if KOZUE.exists() else []) + [BASE]:
+        try:
+            _start(model, refs)
+            break
+        except Exception as e:
+            last = e
+            _close()
+            print(f"  ⚠ {model} が立ち上がらない: {type(e).__name__}: {e}", file=sys.stderr)
+    else:
+        raise last
+    if _model == BASE:
+        print("::warning title=★学習させた声が使えなかった::学習なしの新しい声で作る", flush=True)
+    return _proc
+
+
+def _start(model: str, refs: list) -> None:
+    global _proc, _model
     voice = Path(tempfile.gettempdir()) / "kozue.voice.gguf"
     if not voice.exists():
-        subprocess.run([str(BIN), "voice", "--model", MODEL, *map(str, refs), str(voice)],
+        subprocess.run([str(BIN), "voice", "--model", model, *map(str, refs), str(voice)],
                        check=True, timeout=WAIT)
-    _proc = subprocess.Popen([str(BIN), "worker", MODEL, "--add-voice", f"kozue={voice}"],
+    _proc = subprocess.Popen([str(BIN), "worker", model, "--add-voice", f"kozue={voice}"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              text=True, encoding="utf-8", bufsize=1)
     atexit.register(_close)
     m = _read(_proc)
     if m.get("type") != "ready":
-        _close()
         raise RuntimeError(f"irodori-cpu が準備できない: {str(m)[:300]}")
-    return _proc
+    _model = model
 
 
 def _say(text: str, corner: str, seed: int) -> tuple[bytes, int]:
     p = _worker()
-    p.stdin.write(json.dumps({"type": "synthesize", "id": corner or "x", "voice": "kozue",
-                              "text": TAG.get(corner, TAG_DEFAULT) + text, "seed": seed,
-                              "instructions": STYLE}, ensure_ascii=False) + "\n")
+    req = {"type": "synthesize", "id": corner or "x", "voice": "kozue", "seed": seed,
+           "text": TAG.get(corner, TAG_DEFAULT) + text, "instructions": STYLE}
+    if _model in STEPS:
+        req["steps"] = STEPS[_model]
+    p.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
     p.stdin.flush()
     pcm, sr = b"", 48000
     while True:
@@ -111,10 +142,44 @@ def _say(text: str, corner: str, seed: int) -> tuple[bytes, int]:
     return pcm, sr
 
 
+def _best(text: str, corner: str, seed: int, until: float) -> tuple[bytes, int]:
+    """何回か喋らせて、一番言えている回を返す。聞き取りが使えなければ1回目をそのまま使う。"""
+    global _kiku_ng
+    first = _say(text, corner, seed)
+    if _kiku_ng:
+        return first
+    try:
+        import numpy as np
+        from runner import kiku, nobi
+        want, got, log = kiku.yomi(text), None, []
+        for k in range(TAKES):
+            if k and time.time() > until:
+                break
+            pcm, sr = first if k == 0 else _say(text, corner, seed + 100 * k)
+            x = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
+            d = kiku.diff(want, kiku.kana(x, sr))
+            stretched = nobi.longest(x, sr)[0] >= nobi.LIMIT
+            log.append(f"{d:.3f}{'伸' if stretched else ''}")
+            if got is None or (stretched, d) < got[0]:
+                got = (stretched, d), (pcm, sr), k + 1
+            if got[0] <= (False, GOOD):
+                break
+        print(f"    聞き比べ {' '.join(log)} → {got[2]}回目  {text[:18]}", flush=True)
+        return got[1]
+    except Exception as e:
+        # 2回目以降の合成がこけた時も、1回目は出来ている。番組は止めない
+        _kiku_ng = True
+        print(f"::warning title=★言えているかの聞き比べが使えなかった::{type(e).__name__}: {e}", flush=True)
+        if _proc is None or _proc.poll() is not None:
+            _close()
+        return first
+
+
 def synth(text: str, out_path: str, corner: str, seed: int) -> None:
     """読み直し済みの text を out_path（wav）へ。失敗は例外で返す。"""
     try:
-        got = [_say(t, corner, seed) for t in split(text)]
+        until = time.time() + BUDGET.get(corner, BUDGET_DEFAULT)
+        got = [_best(t, corner, seed, until) for t in split(text)]
     except Exception:
         _close()                               # 半端な返事を次のコーナーに混ぜない
         raise

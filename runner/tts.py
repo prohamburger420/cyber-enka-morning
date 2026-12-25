@@ -90,7 +90,7 @@ def synth(text: str, out_path: str, corner: str | None = None,
             try:
                 # 種は1が基準（聴き比べで決めた値）。作り直しの時だけ、ずらしたぶん足す
                 iro.synth(_fix_yomi(text, kakko=True), out_path, corner or "", 1 + seed - SEED)
-                print(f"  [{corner or '既定'}] 新しい声（{iro.MODEL}）seed={1 + seed - SEED}", flush=True)
+                print(f"  [{corner or '既定'}] 新しい声（{Path(iro._model).name}）seed={1 + seed - SEED}", flush=True)
                 return out_path
             except Exception as e:
                 print(f"  ⚠ 新しい声に失敗（{i}回目） {corner}: {type(e).__name__}: {e}", file=sys.stderr)

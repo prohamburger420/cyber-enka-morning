@@ -285,6 +285,27 @@ jobs:
           sh /tmp/iro.sh --version 0.2.1 --no-modify-path
           ~/.local/bin/irodori-cpu pull irodori-tts-v5-mf
 
+      # ★学習させた声と、言えているかの聞き比べ（2026-12-25 nordw「３」）。
+      #   ⚠ どちらも落ちても止めない: 声が無ければ学習なしの新しい声、聞き比べが無ければ1回目をそのまま使う
+      - uses: actions/cache@v4
+        id: kozue_voice
+        with:
+          path: |
+            ~/.cache/kozue
+            ~/.cache/huggingface
+          key: kozue-mfl05-v1
+      - name: 学習させた声と聞き比べの道具
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          pip install -q -c pin.txt 'numpy==1.26.4' \
+            git+https://github.com/simulacra-inc/chibi-asr@ffea6f060baf21cece69856dc71b097e37b2c7b0 \
+            git+https://github.com/simulacra-inc/chibi-yomi@14a55e047fb4457ca527c20e04637280786b8268
+          F=~/.cache/kozue/kozue-mfl05-v1-Q8_0.gguf
+          [ -f "$F" ] || python infra/r2.py pull runtime/irodori ~/.cache/kozue
+          echo "a4fa168dfbffdffcd75c1f2ea60627f2f078bd6207adac4d55c13914b9507249  $F" | sha256sum -c || { rm -f "$F"; exit 1; }
+          python -c "from runner import kiku; print(kiku.yomi('今日のおたよりテーマ'))"
+
       # ★選曲プール（2026-09-07）。プロハンさんがVPSの config\ で編集したものを
       #   同期が吸い上げた先。**無くても動く**（従来選曲に倒れる）ので落とさない。
       - name: 選曲プールを取ってくる
