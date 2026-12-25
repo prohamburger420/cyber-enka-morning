@@ -35,8 +35,6 @@ NE_MAX_RATIO = 0.35     # 「〜ね」がこれを超えたら警告（9/5の実
 #   ⚠ 判定順が意味を持つ: のよね → のよ → わ → の
 SHIME = [("のよね", re.compile(r"のよね[。！]$")), ("のよ", re.compile(r"のよ[。！]$")),
          ("わ", re.compile(r"わ[。！]$")), ("の", re.compile(r"の[。！]$"))]
-SHIME_MIN = 6           # 締めの3形（のよ・のよね・の）がこれ未満の台本は判定しない（少なすぎてブレる）
-SHIME_MAX_SHARE = 0.6   # 3形のうち1つがこれを超えたら偏り
 NE_MAX_RUN = 3          # 同じ語尾がこれだけ続いたら警告
 
 # ★★★文の途中の間投助詞（2026-09-18 追加）。
@@ -47,8 +45,8 @@ NE_MAX_RUN = 3          # 同じ語尾がこれだけ続いたら警告
 #   ⚠ 文末だけ数えていたから気づけなかった。**測っていない軸は壊れていても分からない。**
 NAKA = re.compile(r"(でね|ててね|てね|けどね|からね|のにね|だけどさ|けどさ|でさ|てさ|"
                   r"からさ|なってね|ちゃってさ)、")
-KIRI = re.compile(r"(?:(?<=[てで])さ|(?<!んで)(?<!ないで)(?<=で)ね)。")   # 文末で切る形（お願いの「読んでね」「忘れないでね」は除く）
-NAKA_MIN_PER_100 = 4    # 100文あたりこれを下回ったら警告（実測0〜1回＝出ていない状態）
+KIRI = re.compile(r"(?:(?<=[てで])さ|(?<!んで)(?<!ないで)(?<=で)ね|(?<=てて)ね)。")   # 文末で切る形（お願いの「読んでね」「忘れないでね」は除く）
+KIRI_MAX = 2            # これを超えたら警告
 
 
 def sentences(text: str) -> list[str]:
@@ -95,20 +93,12 @@ def check(text: str) -> tuple[dict, list[str]]:
              "avg_len": sum(len(s) for s in ss) / len(ss)}
     stats["shime"] = dict(shime)
     warns = []
-    if three >= SHIME_MIN:
-        top = max(("のよ", "のよね", "の"), key=lambda k: shime[k])
-        if shime[top] / three > SHIME_MAX_SHARE:
-            warns.append(f"締めが「〜{top}。」に偏っている（のよ{shime['のよ']}/のよね{shime['のよね']}/"
-                         f"の{shime['の']}）。3つを混ぜる")
-        missing = [k for k in ("のよ", "のよね", "の") if shime[k] == 0]
-        if missing:
-            warns.append(f"締めに「〜{'。」「〜'.join(missing)}。」が1本もない。のよ・のよね・のを混ぜる")
-        if shime["わ"] > min(shime["のよ"], shime["のよね"], shime["の"]):
-            warns.append(f"「〜わ。」が{shime['わ']}本で多すぎる（4つの締めの中で一番少なくする）")
-    if naka_per100 < NAKA_MIN_PER_100:
-        warns.append(f"「〜でね」「〜てさ」のつなぎが{naka}回しかない"
-                     f"（100文あたり{naka_per100:.1f}回。目安は{NAKA_MIN_PER_100}回以上）。"
-                     f"文末にだけ「ね」「さ」を置いていないか")
+    # ★2026-12-25 nordw「使い分けが不自然」→ 語尾は中身で選ぶ決まりに変えた。
+    #   「混ぜろ」の警告（締めの3形の偏り・つなぎの回数）はやめ、話の途中で切った形だけ見張る。
+    kiri = len(KIRI.findall(text))
+    stats["kiri"] = kiri
+    if kiri > KIRI_MAX:
+        warns.append(f"「〜でね。」「〜てさ。」と話の途中で切った文が{kiri}本ある（同じ文の中で続きを言う）")
     if ratio > NE_MAX_RATIO:
         warns.append(f"「〜ね」で終わる文が{ratio:.0%}（{kinds['〜ね']}/{len(ss)}本）。"
                      f"目安は{NE_MAX_RATIO:.0%}まで")
@@ -123,14 +113,11 @@ def _test():
     st, w = check(bad)
     assert st["ne_run"] >= 3, st
     assert w, "連発を見逃した"
-    # ★nordwが挙げた自然な形（文中に間投助詞、文末は別の語で締める）
-    good = ("十年前のあたしはね、まだバスガイドしててさ。"
-            "バスの中でお客さんに占いを披露してたんだけどさ、それが今の特技の原点でね。"
-            "あの頃の自分に、言ってやりたいわ。"
-            "朝は早かったからさ、始発前から歩いたのよ。"
-            "それでもね、楽しかったの。")
+    good = ("けさね、自転車の鍵が見つからなくて、家じゅう探し回ったの。もう大捜索。"
+            "で、どこにあったと思う？着てた上着のポケット。自分に呆れちゃうわ。")
     st2, w2 = check(good)
     assert not w2, f"健全な文で警告が出た: {w2} {st2}"
+    assert check("鍵がなくてさ。探しててね。上着があってさ。")[1], "途中で切った形を見逃した"
     print("★gobi: 通った")
 
 

@@ -271,6 +271,20 @@ jobs:
       - name: 番組の資産を取ってくる（差分だけ流れる）
         run: python infra/r2.py pull assets assets
 
+      # ★新しい声（2026-12-25）。版を固定し、署名とSHA-256は本体側が確かめる。
+      #   ⚠ ここが落ちても止めない。tts.py がいままでの声（GPT-SoVITS）に切り替える
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/speech.cpp/models
+          key: irodori-v5-mf-0.2.1
+      - name: 新しい声の本体とモデル
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.1/install.sh -o /tmp/iro.sh
+          sh /tmp/iro.sh --version 0.2.1 --no-modify-path
+          ~/.local/bin/irodori-cpu pull irodori-tts-v5-mf
+
       # ★選曲プール（2026-09-07）。プロハンさんがVPSの config\ で編集したものを
       #   同期が吸い上げた先。**無くても動く**（従来選曲に倒れる）ので落とさない。
       - name: 選曲プールを取ってくる

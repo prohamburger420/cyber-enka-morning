@@ -43,6 +43,7 @@ REF_BY_CORNER = {k: v for k, v in _REFS.items() if k}
 
 _tts = None
 _warmed = False   # ★最初の1本を捨てたか
+_iro_ng = False   # 新しい声が転んだか。転んだら、この回の残りはいままでの声で通す
 
 
 def get_tts():
@@ -63,12 +64,12 @@ def get_tts():
     return _tts
 
 
-def _fix_yomi(text: str) -> str:
+def _fix_yomi(text: str, kakko: bool = False) -> str:
     """読み替え層。無くても合成は止めない（番組を落とさない）。"""
     try:
         sys.path.insert(0, str(ROOT / "v2"))
         import yomi
-        return yomi.fix(text)
+        return yomi.fix(text, kakko)
     except Exception:
         return text
 
@@ -82,6 +83,19 @@ def synth(text: str, out_path: str, corner: str | None = None,
     #   しかも合成側は同じ相対パスで読めてしまうので、検査もすり抜ける。
     out_path = str(Path(out_path).resolve())
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    global _iro_ng
+    if VC.ENGINE == "irodori" and not _iro_ng:
+        from runner import iro
+        for i in (1, 2):
+            try:
+                # 種は1が基準（聴き比べで決めた値）。作り直しの時だけ、ずらしたぶん足す
+                iro.synth(_fix_yomi(text, kakko=True), out_path, corner or "", 1 + seed - SEED)
+                print(f"  [{corner or '既定'}] 新しい声（{iro.MODEL}）seed={1 + seed - SEED}", flush=True)
+                return out_path
+            except Exception as e:
+                print(f"  ⚠ 新しい声に失敗（{i}回目） {corner}: {type(e).__name__}: {e}", file=sys.stderr)
+        _iro_ng = True
+        print("::warning title=★新しい声が使えなかった::この回の残りは、いままでの声で作った")
     ref_wav, ref_text = REF_BY_CORNER.get(corner or "", REF_DEFAULT)
     # ★★どの参照音声を使ったかを必ず残す（2026-09-05 追加）。
     #   これが無かったせいで「本番だけニュースのテンションが上がっていない」に

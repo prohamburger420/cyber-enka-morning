@@ -196,14 +196,17 @@ def _config_rules() -> list[tuple[str, str]]:
 #   話し言葉として成立していた。（合成は「。」で間と抑揚の区切りを作るので、そのほうが一息ずつ聞こえる、
 #   という解釈は推測で未検証）。同じ道を二度通らないために記録だけ残す。
 
-def fix(text: str) -> str:
-    """TTSに渡す直前に呼ぶ。台本そのものは書き換えない。"""
+def fix(text: str, kakko: bool = False) -> str:
+    """TTSに渡す直前に呼ぶ。台本そのものは書き換えない。
+    kakko=True はカギカッコを残す（新しい声用。残すほうが曲名やセリフの切れ目が立つ）。"""
     # ★曲名・歌手名を先に処理する。長い固有名詞を、一般規則が食う前に確定させる
     #   configの読み（新曲）→ 確定済みの読み → 一般規則、の順
     for pat, rep in _config_rules() + _song_rules():
         text = re.sub(pat, rep, text)
     for pat, rep in RULES:
         text = re.sub(pat, rep, text)
+    if kakko:
+        return text
     # ★カギカッコは声にする直前に外す（2026-12-25）。GPT-SoVITSの記号表に「」『』が無く、
     #   アクセント句の切れ目(#)と同じ UNK に化けて、「はいよっ｜て」のように文節が割れていた。曲名の照合より後に外すこと。
     text = re.sub(r"[」』](?=[「『])", "、", text)
