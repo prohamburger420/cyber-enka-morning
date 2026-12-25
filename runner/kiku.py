@@ -46,9 +46,14 @@ def norm(s: str) -> str:
     return out
 
 
+def sentences(text: str) -> list[str]:
+    """読む文だけ。「…。」の閉じカッコだけが余ると chibi-yomi が NothingToRead で落ちる（12/25 実測）。"""
+    return [s for s in re.findall(r"[^。！？\n]+[。！？]*", text) if re.search(r"[^\W_]", s)]
+
+
 def yomi(text: str) -> str:
     rd = _load()[1]
-    return norm("".join(rd.read(s).tokens for s in re.findall(r"[^。！？\n]+[。！？]*", text)))
+    return norm("".join(rd.read(s).tokens for s in sentences(text)))
 
 
 def kana(x, sr: int) -> str:
@@ -77,6 +82,7 @@ def diff(want: str, got: str) -> float:
 def _test():
     assert norm("キョ'ーノ/オタヨリ_テーマワ") == norm("キョウノオタヨリテエマワ") == "キョオノオタヨリテエマワ"
     assert diff("オタヨリ", "オタヨリ") == 0 and diff("オタヨリ", "オタリ") == .25
+    assert sentences("「言葉よ。」って言ったの。\n「はい。」\n——。") == ["「言葉よ。", "」って言ったの。", "「はい。"]
     print("★kiku: 通った")
 
 

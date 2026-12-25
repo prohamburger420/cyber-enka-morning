@@ -168,7 +168,8 @@ def _best(text: str, corner: str, seed: int, until: float) -> tuple[bytes, int]:
         return got[1]
     except Exception as e:
         # 2回目以降の合成がこけた時も、1回目は出来ている。番組は止めない
-        _kiku_ng = True
+        # 道具が立ち上がらない・合成が落ちた時だけ、この回の残りも聞き比べをやめる。1段落だけの失敗なら次は試す
+        _kiku_ng = "runner.kiku" not in sys.modules or sys.modules["runner.kiku"]._m is None or _proc is None or _proc.poll() is not None
         print(f"::warning title=★言えているかの聞き比べが使えなかった::{type(e).__name__}: {e}", flush=True)
         if _proc is None or _proc.poll() is not None:
             _close()
