@@ -104,8 +104,27 @@ def _ud_nodes(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def pieces(text: str, limit: int = 1000) -> list[str]:
+    """文ごとに分ける。
+
+    ⚠★★pyopenjtalk に長い文章を一度に渡さないこと（2026-12-31）。中の入れ物が 8192バイト固定
+      （openjtalk.pyx の `char buff[8192]`）で、超えると**例外も出さずに Python ごと落ちる**。
+      try では受けられない。台本を全部つないで渡していたので、台本が約2700字を超えた
+      12/28・29・31 の番組が丸ごと作れなかった。
+    """
+    out = []
+    for s in re.findall(r"[^。！？\n]+[。！？]*|[。！？]+", text):
+        out += [s[i:i + limit] for i in range(0, len(s), limit)]
+    return out
+
+
 def diffs(text: str) -> list[tuple[str, str, str]]:
-    """(表記, pyopenjtalkの読み, UniDicの読み) を、食い違ったぶんだけ返す。
+    """(表記, pyopenjtalkの読み, UniDicの読み) を、食い違ったぶんだけ返す。"""
+    return [r for s in pieces(text) for r in _diffs(s)]
+
+
+def _diffs(text: str) -> list[tuple[str, str, str]]:
+    """1文ぶん。
 
     ★★**同じ範囲どうしで**比べる（2026-09-10 修正）。
       語の切り方が両者で違うので（「急が|ば」と「急|が|ば」）、表記の長さが揃うところまで
@@ -160,6 +179,10 @@ if __name__ == "__main__":
         print(d)
         assert any(s == "急が" and "キュー" in o and u == "イソガ" for s, o, u in d), \
             "★急がば の食い違いを検出できていない"
+        # ★長い台本で Python ごと落ちないこと（落ちたら、ここで終了コードが 0 以外になる）
+        long = "急がば回れ、って言うでしょ。" * 600 + "あ" * 5000
+        assert "".join(pieces(long)) == long and max(map(len, pieces(long))) <= 1000
+        assert len(diffs(long)) >= 600
         print("★yomi_diff: 通った")
         raise SystemExit(0)
     raise SystemExit(report(sys.argv[1:]))
